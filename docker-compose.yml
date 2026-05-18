@@ -1,0 +1,128 @@
+version: "3.9"
+
+# Stack local de desenvolvimento e testes
+# Sobe: API + OTel Collector + Prometheus + Grafana + Jaeger
+
+services:
+
+  # --- API FastAPI instrumentada com OTel ---
+  api:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      # aponta pro collector local — em prod isso vem do IP do node (hostPort)
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4317"
+      OTEL_SERVICE_NAME: "sre-platform-api"
+      # resource attributes adicionam contexto em todos os spans e métricas
+      OTEL_RESOURCE_ATTRIBUTES: "deployment.environment=development,service.team=platform-sre"
+      ENVIRONMENT: "development"
+      APP_VERSION: "0.1.0"
+    depends_on:
+      otel-collector:
+        condition: service_started
+    networks:
+      - observability
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # --- OTel Collector — recebe dados da API, exporta pro Datadog e Jaeger ---
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.99.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "8888:8888"   # métricas internas do collector
+      - "8889:8889"   # prometheus exporter (métricas da app)
+      - "13133:13133" # health check
+      - "55679:55679" # zpages (debug de pipelines)
+    environment:
+      # coloca no .env ou passa via terminal: DD_API_KEY=xxx docker-compose up
+      DD_API_KEY: ${DD_API_KEY:-placeholder_key_for_local_dev}
+      ENVIRONMENT: "development"
+    networks:
+      - observability
+    restart: unless-stopped
+
+  # --- Prometheus — coleta e armazena métricas ---
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      # 7 dias de retenção em dev é suficiente
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules/:/etc/prometheus/rules/:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - observability
+    restart: unless-stopped
+    depends_on:
+      - otel-collector
+
+  # --- Grafana — dashboards de SRE ---
+  grafana:
+    image: grafana/grafana:10.4.0
+    volumes:
+      - grafana-data:/var/lib/grafana
+      # provisiona datasources automaticamente na inicialização
+      - ./grafana/provisioning/datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+      - ./grafana/dashboards/:/var/lib/grafana/dashboards/:ro
+    ports:
+      - "3000:3000"
+    environment:
+      # senha padrão pra dev — em prod vem de um secret
+      GF_SECURITY_ADMIN_PASSWORD: "admin123"
+      GF_SECURITY_ADMIN_USER: "admin"
+      # desabilita telemetria
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    networks:
+      - observability
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+
+  # --- Jaeger — visualização de traces localmente ---
+  # substitui o Datadog APM em dev pra não precisar de API key
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    environment:
+      # memory storage é ok pra dev, em prod usaria Elasticsearch ou Cassandra
+      COLLECTOR_OTLP_ENABLED: "true"
+      SPAN_STORAGE_TYPE: "memory"
+      MEMORY_MAX_TRACES: "50000"
+    ports:
+      - "16686:16686"  # UI do Jaeger
+      - "14268:14268"  # HTTP thrift
+      - "14250:14250"  # gRPC do collector
+    networks:
+      - observability
+    restart: unless-stopped
+
+
+networks:
+  observability:
+    driver: bridge
+    name: sre-platform-network
+
+
+volumes:
+  prometheus-data:
+    driver: local
+  grafana-data:
+    driver: local

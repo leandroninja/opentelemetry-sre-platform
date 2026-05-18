@@ -1,0 +1,172 @@
+# Configuração do OpenTelemetry Collector
+# Recebe traces/metrics/logs da app e exporta pro Datadog e Prometheus
+# Referência: https://opentelemetry.io/docs/collector/configuration/
+
+receivers:
+  # recebe dados da app via OTLP (gRPC e HTTP)
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins:
+            - "http://localhost:*"
+
+  # faz scrape das métricas no formato prometheus da própria app
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: "sre-platform-api"
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["api:8000"]
+          metrics_path: /metrics
+
+        - job_name: "otel-collector-self"
+          scrape_interval: 30s
+          static_configs:
+            - targets: ["localhost:8888"]
+
+  # coleta logs de arquivos — útil quando rodando como daemonset no k8s
+  filelog:
+    include:
+      - /var/log/app/*.log
+      - /var/log/containers/*.log
+    start_at: beginning
+    operators:
+      - type: json_parser
+        timestamp:
+          parse_from: attributes.timestamp
+          layout: "%Y-%m-%dT%H:%M:%S.%fZ"
+
+  # health check interno do collector
+  healthcheck:
+    endpoint: 0.0.0.0:13133
+
+
+processors:
+  # memory limiter SEMPRE deve ser o primeiro processor
+  # evita que o collector exploda de memória em picos de tráfego
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # batch agrupa spans antes de exportar — reduz chamadas de rede
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+  # detecta metadados do ambiente automaticamente
+  resourcedetection:
+    detectors: [env, system, docker]
+    timeout: 5s
+    override: false
+
+  # adiciona/modifica atributos nos spans e métricas
+  attributes:
+    actions:
+      - key: environment
+        value: ${ENVIRONMENT}
+        action: upsert
+      - key: team
+        value: "platform-sre"
+        action: insert
+      # remove dados sensíveis que não devem ir pro Datadog
+      - key: http.request.header.authorization
+        action: delete
+      - key: http.request.header.cookie
+        action: delete
+
+  # filtra spans de health check pra não poluir os traces
+  filter/health:
+    spans:
+      exclude:
+        match_type: strict
+        attributes:
+          - key: http.route
+            value: "/health"
+
+  # adiciona span id e trace id nos logs
+  transform/logs:
+    log_statements:
+      - context: log
+        statements:
+          - set(attributes["log.level"], severity_text)
+
+
+exporters:
+  # exporta tudo pro Datadog — traces, metrics e logs
+  datadog:
+    api:
+      key: ${DD_API_KEY}
+      site: datadoghq.com
+    traces:
+      span_name_as_resource_name: true
+      peer_tags_aggregation: true
+    metrics:
+      resource_attributes_as_tags: true
+    logs:
+      dump_payloads: false
+
+  # expoe métricas no formato prometheus pra ser raspado pelo prom local
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+    namespace: otelcol
+    send_timestamps: true
+    metric_expiration: 180m
+    resource_to_telemetry_conversion:
+      enabled: true
+
+  # exporta traces pro jaeger — só usado em dev local
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+  # logging verbose pra debug — desabilitar em prod
+  debug:
+    verbosity: detailed
+    sampling_initial: 5
+    sampling_thereafter: 200
+
+
+extensions:
+  healthcheck:
+    endpoint: 0.0.0.0:13133
+  pprof:
+    endpoint: 0.0.0.0:1777
+  zpages:
+    endpoint: 0.0.0.0:55679
+
+
+service:
+  extensions: [healthcheck, pprof, zpages]
+
+  pipelines:
+    # pipeline de traces — da app vai pro Datadog e Jaeger
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/health, resourcedetection, attributes, batch]
+      exporters: [datadog, otlp/jaeger]
+
+    # pipeline de métricas — OTLP + scrape prometheus
+    metrics:
+      receivers: [otlp, prometheus]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [datadog, prometheus]
+
+    # pipeline de logs — OTLP + arquivos
+    logs:
+      receivers: [otlp, filelog]
+      processors: [memory_limiter, transform/logs, batch]
+      exporters: [datadog]
+
+  telemetry:
+    logs:
+      level: "info"
+    metrics:
+      address: 0.0.0.0:8888
