@@ -14,7 +14,7 @@ services:
       - "8000:8000"
     environment:
       # aponta pro collector local — em prod isso vem do IP do node (hostPort)
-      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4317"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4317"  # grpc — nao usar 4318 (http)
       OTEL_SERVICE_NAME: "sre-platform-api"
       # resource attributes adicionam contexto em todos os spans e métricas
       OTEL_RESOURCE_ATTRIBUTES: "deployment.environment=development,service.team=platform-sre"
