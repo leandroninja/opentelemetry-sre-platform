@@ -1,0 +1,231 @@
+# Regras de alerta baseadas em burn rate dos SLOs
+# Formato: PrometheusRule (compatível com Prometheus Operator no k8s)
+#
+# Lógica de burn rate (SRE Workbook, Cap. 5):
+#   burn_rate = (1 - SLI) / (1 - SLO_target)
+#   Para SLO 99.9%: error_budget = 0.1%
+#   Fast burn (14.4x): em 1h consome 2% do budget mensal (= 52min em 30 dias)
+#   Slow burn (6x): em 6h consome 5% do budget mensal
+#   Ticket (3x): em 3 dias consome 10% do budget mensal
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sre-platform-burn-rate-alerts
+  namespace: monitoring
+  labels:
+    app: sre-platform
+    team: platform-sre
+    prometheus: kube-prometheus
+    role: alert-rules
+spec:
+  groups:
+
+    # -----------------------------------------------------------------
+    # SLO 1: API Availability (target 99.9%)
+    # -----------------------------------------------------------------
+    - name: slo.api-availability
+      interval: 30s
+      rules:
+        # fast burn — janelas de 1h e 5min devem ambas ultrapassar o threshold
+        # duas janelas previnem falsos positivos por spikes curtos
+        - alert: SLO_APIAvailability_FastBurn
+          expr: |
+            (
+              (1 - (
+                sum(rate(http_requests_total{job="sre-platform-api", status!~"5.."}[1h]))
+                /
+                sum(rate(http_requests_total{job="sre-platform-api"}[1h]))
+              )) / 0.001 > 14.4
+            )
+            and
+            (
+              (1 - (
+                sum(rate(http_requests_total{job="sre-platform-api", status!~"5.."}[5m]))
+                /
+                sum(rate(http_requests_total{job="sre-platform-api"}[5m]))
+              )) / 0.001 > 14.4
+            )
+          for: 2m
+          labels:
+            severity: page
+            slo: api-availability
+            team: platform-sre
+          annotations:
+            summary: "CRITICAL: queima rápida do error budget de disponibilidade"
+            description: >
+              A API está com burn rate acima de 14.4x nas últimas 1h e 5min.
+              Isso consome ~2% do error budget mensal por hora.
+              Error budget restante: {{ $value | humanizePercentage }}
+            runbook_url: "https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-error-rate.md"
+            dashboard_url: "http://grafana:3000/d/sre-overview"
+
+        # slow burn — janelas de 6h e 30min
+        - alert: SLO_APIAvailability_SlowBurn
+          expr: |
+            (
+              (1 - (
+                sum(rate(http_requests_total{job="sre-platform-api", status!~"5.."}[6h]))
+                /
+                sum(rate(http_requests_total{job="sre-platform-api"}[6h]))
+              )) / 0.001 > 6
+            )
+            and
+            (
+              (1 - (
+                sum(rate(http_requests_total{job="sre-platform-api", status!~"5.."}[30m]))
+                /
+                sum(rate(http_requests_total{job="sre-platform-api"}[30m]))
+              )) / 0.001 > 6
+            )
+          for: 15m
+          labels:
+            severity: warning
+            slo: api-availability
+            team: platform-sre
+          annotations:
+            summary: "WARNING: queima lenta do error budget de disponibilidade"
+            description: >
+              Burn rate acima de 6x nas últimas 6h. Monitorar de perto.
+            runbook_url: "https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-error-rate.md"
+
+        # ticket alert — burn moderado por período longo
+        - alert: SLO_APIAvailability_TicketBurn
+          expr: |
+            (1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status!~"5.."}[3d]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[3d]))
+            )) / 0.001 > 3
+          for: 1h
+          labels:
+            severity: info
+            slo: api-availability
+            team: platform-sre
+          annotations:
+            summary: "INFO: error budget de disponibilidade sendo consumido"
+            description: "Burn rate acima de 3x nos últimos 3 dias. Abrir ticket para investigação."
+
+    # -----------------------------------------------------------------
+    # SLO 2: API Latency p95 < 200ms (target 99%)
+    # -----------------------------------------------------------------
+    - name: slo.api-latency
+      interval: 30s
+      rules:
+        - alert: SLO_APILatency_FastBurn
+          expr: |
+            (
+              (1 - (
+                sum(rate(http_request_duration_seconds_bucket{job="sre-platform-api", le="0.2", route!="/health"}[1h]))
+                /
+                sum(rate(http_request_duration_seconds_count{job="sre-platform-api", route!="/health"}[1h]))
+              )) / 0.01 > 14.4
+            )
+            and
+            (
+              (1 - (
+                sum(rate(http_request_duration_seconds_bucket{job="sre-platform-api", le="0.2", route!="/health"}[5m]))
+                /
+                sum(rate(http_request_duration_seconds_count{job="sre-platform-api", route!="/health"}[5m]))
+              )) / 0.01 > 14.4
+            )
+          for: 2m
+          labels:
+            severity: page
+            slo: api-latency
+            team: platform-sre
+          annotations:
+            summary: "CRITICAL: latência p95 acima de 200ms, queima rápida do budget"
+            description: >
+              Mais de 1% das requests estão acima de 200ms.
+              Burn rate: {{ $value | humanize }}x
+            runbook_url: "https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-latency.md"
+
+        - alert: SLO_APILatency_SlowBurn
+          expr: |
+            (
+              (1 - (
+                sum(rate(http_request_duration_seconds_bucket{job="sre-platform-api", le="0.2", route!="/health"}[6h]))
+                /
+                sum(rate(http_request_duration_seconds_count{job="sre-platform-api", route!="/health"}[6h]))
+              )) / 0.01 > 6
+            )
+            and
+            (
+              (1 - (
+                sum(rate(http_request_duration_seconds_bucket{job="sre-platform-api", le="0.2", route!="/health"}[30m]))
+                /
+                sum(rate(http_request_duration_seconds_count{job="sre-platform-api", route!="/health"}[30m]))
+              )) / 0.01 > 6
+            )
+          for: 15m
+          labels:
+            severity: warning
+            slo: api-latency
+            team: platform-sre
+          annotations:
+            summary: "WARNING: latência degradada, burn rate acima de 6x"
+            description: "Latência p95 acima do SLO por 6h. Verificar runbook de latência."
+            runbook_url: "https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-latency.md"
+
+    # -----------------------------------------------------------------
+    # SLO 3: Error Rate < 1% em 7 dias (target 99.5%)
+    # -----------------------------------------------------------------
+    - name: slo.api-error-rate
+      interval: 30s
+      rules:
+        - alert: SLO_APIErrorRate_FastBurn
+          expr: |
+            (
+              (1 - (
+                sum(rate(http_requests_total{job="sre-platform-api", status!~"5.."}[1h]))
+                /
+                sum(rate(http_requests_total{job="sre-platform-api"}[1h]))
+              )) / 0.005 > 14.4
+            )
+            and
+            (
+              (1 - (
+                sum(rate(http_requests_total{job="sre-platform-api", status!~"5.."}[5m]))
+                /
+                sum(rate(http_requests_total{job="sre-platform-api"}[5m]))
+              )) / 0.005 > 14.4
+            )
+          for: 2m
+          labels:
+            severity: page
+            slo: api-error-rate
+            team: platform-sre
+          annotations:
+            summary: "CRITICAL: error rate acima de 7.2% (14.4x burn rate)"
+            description: >
+              Taxa de erros 5xx muito alta. Burn rate: {{ $value | humanize }}x
+              Budget semanal sendo consumido rapidamente.
+            runbook_url: "https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-error-rate.md"
+
+        - alert: SLO_APIErrorRate_SlowBurn
+          expr: |
+            (
+              (1 - (
+                sum(rate(http_requests_total{job="sre-platform-api", status!~"5.."}[6h]))
+                /
+                sum(rate(http_requests_total{job="sre-platform-api"}[6h]))
+              )) / 0.005 > 6
+            )
+            and
+            (
+              (1 - (
+                sum(rate(http_requests_total{job="sre-platform-api", status!~"5.."}[30m]))
+                /
+                sum(rate(http_requests_total{job="sre-platform-api"}[30m]))
+              )) / 0.005 > 6
+            )
+          for: 15m
+          labels:
+            severity: warning
+            slo: api-error-rate
+            team: platform-sre
+          annotations:
+            summary: "WARNING: error rate elevada, burn rate > 6x em 6h"
+            description: "Verificar logs de erro e traces no Datadog/Jaeger."
+            runbook_url: "https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-error-rate.md"

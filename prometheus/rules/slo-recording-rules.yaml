@@ -1,0 +1,182 @@
+# Recording rules para os SLOs da sre-platform-api
+# Pre-computar essas métricas melhora muito a performance das queries de burn rate
+# Recording rules são avaliadas a cada evaluation_interval (15s por padrão)
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sre-platform-slo-recording-rules
+  namespace: monitoring
+  labels:
+    app: sre-platform
+    team: platform-sre
+    prometheus: kube-prometheus
+    role: recording-rules
+spec:
+  groups:
+
+    # -----------------------------------------------------------------
+    # SLO 1: Availability — pré-computa error rate por janelas
+    # -----------------------------------------------------------------
+    - name: slo:api_availability:recording
+      interval: 30s
+      rules:
+        # taxa de erros 5xx (raw)
+        - record: job:http_requests_5xx:rate5m
+          expr: |
+            sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[5m]))
+
+        - record: job:http_requests_total:rate5m
+          expr: |
+            sum(rate(http_requests_total{job="sre-platform-api"}[5m]))
+
+        # SLI de disponibilidade — fração de requests bem-sucedidas
+        - record: slo:api_availability:sli_5m
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[5m]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[5m]))
+            )
+
+        - record: slo:api_availability:sli_30m
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[30m]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[30m]))
+            )
+
+        - record: slo:api_availability:sli_1h
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[1h]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[1h]))
+            )
+
+        - record: slo:api_availability:sli_6h
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[6h]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[6h]))
+            )
+
+        - record: slo:api_availability:sli_1d
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[1d]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[1d]))
+            )
+
+        - record: slo:api_availability:sli_30d
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[30d]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[30d]))
+            )
+
+        # burn rate de disponibilidade (SLO target = 99.9%, error_budget = 0.001)
+        - record: slo:api_availability:burn_rate_1h
+          expr: (1 - slo:api_availability:sli_1h) / 0.001
+
+        - record: slo:api_availability:burn_rate_6h
+          expr: (1 - slo:api_availability:sli_6h) / 0.001
+
+        # error budget restante (%) — útil pro dashboard
+        - record: slo:api_availability:error_budget_remaining
+          expr: |
+            (slo:api_availability:sli_30d - 0.999) / (1 - 0.999) * 100
+
+    # -----------------------------------------------------------------
+    # SLO 2: Latency p95 < 200ms
+    # -----------------------------------------------------------------
+    - name: slo:api_latency:recording
+      interval: 30s
+      rules:
+        # fração de requests abaixo de 200ms por janela
+        - record: slo:api_latency:sli_5m
+          expr: |
+            sum(rate(http_request_duration_seconds_bucket{job="sre-platform-api", le="0.2", route!="/health"}[5m]))
+            /
+            sum(rate(http_request_duration_seconds_count{job="sre-platform-api", route!="/health"}[5m]))
+
+        - record: slo:api_latency:sli_1h
+          expr: |
+            sum(rate(http_request_duration_seconds_bucket{job="sre-platform-api", le="0.2", route!="/health"}[1h]))
+            /
+            sum(rate(http_request_duration_seconds_count{job="sre-platform-api", route!="/health"}[1h]))
+
+        - record: slo:api_latency:sli_6h
+          expr: |
+            sum(rate(http_request_duration_seconds_bucket{job="sre-platform-api", le="0.2", route!="/health"}[6h]))
+            /
+            sum(rate(http_request_duration_seconds_count{job="sre-platform-api", route!="/health"}[6h]))
+
+        - record: slo:api_latency:sli_30d
+          expr: |
+            sum(rate(http_request_duration_seconds_bucket{job="sre-platform-api", le="0.2", route!="/health"}[30d]))
+            /
+            sum(rate(http_request_duration_seconds_count{job="sre-platform-api", route!="/health"}[30d]))
+
+        # burn rate (SLO target = 99%, error_budget = 0.01)
+        - record: slo:api_latency:burn_rate_1h
+          expr: (1 - slo:api_latency:sli_1h) / 0.01
+
+        - record: slo:api_latency:burn_rate_6h
+          expr: (1 - slo:api_latency:sli_6h) / 0.01
+
+        - record: slo:api_latency:error_budget_remaining
+          expr: |
+            (slo:api_latency:sli_30d - 0.99) / (1 - 0.99) * 100
+
+        # p50, p95, p99 pré-computados (mais rápido no dashboard)
+        - record: slo:api_latency:p50_5m
+          expr: |
+            histogram_quantile(0.50, sum by(le) (rate(http_request_duration_seconds_bucket{job="sre-platform-api", route!="/health"}[5m]))) * 1000
+
+        - record: slo:api_latency:p95_5m
+          expr: |
+            histogram_quantile(0.95, sum by(le) (rate(http_request_duration_seconds_bucket{job="sre-platform-api", route!="/health"}[5m]))) * 1000
+
+        - record: slo:api_latency:p99_5m
+          expr: |
+            histogram_quantile(0.99, sum by(le) (rate(http_request_duration_seconds_bucket{job="sre-platform-api", route!="/health"}[5m]))) * 1000
+
+    # -----------------------------------------------------------------
+    # SLO 3: Error Rate < 1% (janela 7d)
+    # -----------------------------------------------------------------
+    - name: slo:api_error_rate:recording
+      interval: 30s
+      rules:
+        - record: slo:api_error_rate:sli_5m
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[5m]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[5m]))
+            )
+
+        - record: slo:api_error_rate:sli_7d
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[7d]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[7d]))
+            )
+
+        # burn rate (SLO target = 99.5%, error_budget = 0.005)
+        - record: slo:api_error_rate:burn_rate_1h
+          expr: |
+            (1 - (
+              sum(rate(http_requests_total{job="sre-platform-api", status=~"5.."}[1h]))
+              /
+              sum(rate(http_requests_total{job="sre-platform-api"}[1h]))
+            )) / 0.005
+
+        - record: slo:api_error_rate:error_budget_remaining
+          expr: |
+            (slo:api_error_rate:sli_7d - 0.995) / (1 - 0.995) * 100
