@@ -1,0 +1,59 @@
+# Provisioning de datasources do Grafana
+# Esse arquivo é montado em /etc/grafana/provisioning/datasources/
+# O Grafana carrega automaticamente ao iniciar
+
+apiVersion: 1
+
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+
+datasources:
+  # Prometheus local — principal fonte de métricas
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    orgId: 1
+    url: http://prometheus:9090
+    basicAuth: false
+    isDefault: true
+    version: 1
+    editable: true
+    jsonData:
+      timeInterval: "15s"
+      queryTimeout: "60s"
+      httpMethod: "POST"
+      # habilita exemplars para linkagem com traces
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: jaeger
+          urlDisplayLabel: "Ver no Jaeger"
+
+  # Jaeger — visualização de traces (dev local)
+  - name: Jaeger
+    type: jaeger
+    access: proxy
+    orgId: 1
+    uid: jaeger
+    url: http://jaeger:16686
+    basicAuth: false
+    isDefault: false
+    version: 1
+    editable: true
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: "-1h"
+        spanEndTimeShift: "1h"
+        filterByTraceID: true
+        filterBySpanID: false
+
+  # Loki — logs (opcional, se quiser adicionar depois)
+  # - name: Loki
+  #   type: loki
+  #   access: proxy
+  #   orgId: 1
+  #   url: http://loki:3100
+  #   basicAuth: false
+  #   version: 1
+  #   editable: true

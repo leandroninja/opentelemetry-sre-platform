@@ -1,0 +1,73 @@
+# Configuração principal do Prometheus
+# Scrape interval padrão de 15s é um bom equilíbrio entre precisão e storage
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+  # labels adicionados em todas as métricas coletadas por esse prometheus
+  external_labels:
+    cluster: "local-dev"
+    environment: "development"
+
+# carrega as recording rules e alerting rules
+rule_files:
+  - "rules/slo-recording-rules.yaml"
+  - "rules/alert-rules.yaml"
+
+# configuração do Alertmanager (se estiver rodando)
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+          # - alertmanager:9093
+
+scrape_configs:
+  # --- a própria API ---
+  - job_name: "sre-platform-api"
+    scrape_interval: 10s
+    static_configs:
+      - targets: ["api:8000"]
+    metrics_path: /metrics
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: "sre-platform-api"
+
+  # --- OTel Collector — métricas internas do collector ---
+  - job_name: "otel-collector"
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["otel-collector:8888"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: "otel-collector"
+
+  # --- métricas expostas pelo collector no formato prometheus ---
+  # (as métricas da app que o collector faz proxy)
+  - job_name: "otel-collector-proxy"
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["otel-collector:8889"]
+
+  # --- o próprio Prometheus ---
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # --- node exporter (se rodando) ---
+  - job_name: "node-exporter"
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["node-exporter:9100"]
+    # filtra métricas que não precisamos pra economizar storage
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "node_(disk_io_time_seconds_total|network_transmit_bytes_total|network_receive_bytes_total|cpu_seconds_total|memory_MemAvailable_bytes|memory_MemTotal_bytes|filesystem_avail_bytes|filesystem_size_bytes)"
+        action: keep
+
+  # --- kube-state-metrics (quando rodando no k8s) ---
+  # - job_name: "kube-state-metrics"
+  #   static_configs:
+  #     - targets: ["kube-state-metrics:8080"]
