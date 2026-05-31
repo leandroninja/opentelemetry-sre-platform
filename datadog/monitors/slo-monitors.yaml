@@ -1,0 +1,172 @@
+# Monitors Datadog para os SLOs da sre-platform-api
+# Pode ser aplicado via terraform (datadog_monitor resource) ou Datadog API
+# Formato: descritivo/terraform-like para documentar a intenção de cada monitor
+
+---
+# Monitor 1: SLO Availability Fast Burn
+resource "datadog_monitor" "slo_availability_fast_burn" {
+  name    = "[SRE] API Availability — Fast Burn Rate Alert"
+  type    = "metric alert"
+  message = <<-EOT
+    @pagerduty-sre-platform
+    **SLO: API Availability (99.9%)**
+
+    Burn rate acima de 14.4x detectado.
+    Isso significa que o error budget mensal está sendo consumido em ~2% por hora.
+
+    **Ação imediata necessária** — ver runbook:
+    https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-error-rate.md
+
+    Valor atual: {{value}}x burn rate
+    Threshold: 14.4x
+  EOT
+
+  query = "sum(last_1h):( sum:trace.fastapi.request.hits{service:sre-platform-api,http.status_class:5xx}.as_rate() / sum:trace.fastapi.request.hits{service:sre-platform-api}.as_rate() ) / 0.001 > 14.4"
+
+  thresholds = {
+    critical = 14.4
+    warning  = 6.0
+  }
+
+  notify_no_data    = false
+  renotify_interval = 60
+  require_full_window = false
+
+  tags = [
+    "service:sre-platform-api",
+    "team:platform-sre",
+    "slo:api-availability",
+    "severity:page"
+  ]
+}
+
+---
+# Monitor 2: SLO Availability Slow Burn
+resource "datadog_monitor" "slo_availability_slow_burn" {
+  name    = "[SRE] API Availability — Slow Burn Rate Alert"
+  type    = "metric alert"
+  message = <<-EOT
+    @slack-sre-alerts
+    **SLO: API Availability (99.9%) — Queima Lenta**
+
+    Burn rate acima de 6x nas últimas 6h.
+    Monitorar e abrir ticket se não melhorar em 30 minutos.
+
+    Runbook: https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-error-rate.md
+  EOT
+
+  query = "sum(last_6h):( sum:trace.fastapi.request.hits{service:sre-platform-api,http.status_class:5xx}.as_rate() / sum:trace.fastapi.request.hits{service:sre-platform-api}.as_rate() ) / 0.001 > 6"
+
+  thresholds = {
+    critical = 6.0
+    warning  = 3.0
+  }
+
+  notify_no_data    = false
+  renotify_interval = 120
+
+  tags = [
+    "service:sre-platform-api",
+    "team:platform-sre",
+    "slo:api-availability",
+    "severity:warning"
+  ]
+}
+
+---
+# Monitor 3: SLO Latency p95 Fast Burn
+resource "datadog_monitor" "slo_latency_fast_burn" {
+  name    = "[SRE] API Latency p95 — Fast Burn Rate Alert"
+  type    = "metric alert"
+  message = <<-EOT
+    @pagerduty-sre-platform
+    **SLO: API Latency p95 < 200ms (99%)**
+
+    Latência p95 acima de 200ms — burn rate > 14.4x.
+
+    Runbook: https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-latency.md
+
+    Ver traces lentos no APM: https://app.datadoghq.com/apm/services/sre-platform-api
+  EOT
+
+  query = "percentile(last_1h):p95:trace.fastapi.request{service:sre-platform-api,resource_name!:GET /health} > 0.2"
+
+  thresholds = {
+    critical = 0.2
+    warning  = 0.15
+  }
+
+  notify_no_data      = false
+  require_full_window = false
+  renotify_interval   = 60
+
+  tags = [
+    "service:sre-platform-api",
+    "team:platform-sre",
+    "slo:api-latency",
+    "severity:page"
+  ]
+}
+
+---
+# Monitor 4: Error Rate absoluta (complementar ao SLO)
+resource "datadog_monitor" "error_rate_absolute" {
+  name    = "[SRE] API Error Rate > 1%"
+  type    = "metric alert"
+  message = <<-EOT
+    @slack-sre-alerts @pagerduty-sre-platform
+    Taxa de erros 5xx acima de 1% na última hora.
+    Error rate atual: {{value}}%
+
+    Datadog APM: https://app.datadoghq.com/apm/services/sre-platform-api
+    Runbook: https://github.com/leandroninja/opentelemetry-sre-platform/blob/main/sre/runbooks/high-error-rate.md
+  EOT
+
+  query = "sum(last_1h):( sum:trace.fastapi.request.hits{service:sre-platform-api,http.status_class:5xx}.as_count() / sum:trace.fastapi.request.hits{service:sre-platform-api}.as_count() ) * 100 > 1"
+
+  thresholds = {
+    critical = 1.0
+    warning  = 0.5
+  }
+
+  evaluation_delay  = 60
+  notify_no_data    = false
+  renotify_interval = 30
+
+  tags = [
+    "service:sre-platform-api",
+    "team:platform-sre",
+    "slo:api-error-rate",
+    "severity:critical"
+  ]
+}
+
+---
+# Monitor 5: SIEM — Detecção de tentativas de acesso suspeito
+# Parte do Datadog Cloud Security / SIEM Learning Path
+resource "datadog_monitor" "siem_suspicious_requests" {
+  name    = "[SIEM] API — Tentativas de acesso suspeito detectadas"
+  type    = "log alert"
+  message = <<-EOT
+    @slack-security-alerts
+    Número incomum de erros 401/403 detectados — possível tentativa de enumeração ou ataque.
+
+    Investigar no Datadog SIEM: https://app.datadoghq.com/security
+
+    Detalhes: {{log.message}}
+  EOT
+
+  query = "logs(\"service:sre-platform-api (status:401 OR status:403)\").index(\"*\").rollup(\"count\").last(\"15m\") > 50"
+
+  thresholds = {
+    critical = 50
+    warning  = 25
+  }
+
+  tags = [
+    "service:sre-platform-api",
+    "team:platform-sre",
+    "type:security",
+    "siem:true"
+  ]
+}

@@ -1,0 +1,231 @@
+{
+  "title": "SRE Overview — sre-platform-api (Datadog)",
+  "description": "Dashboard SRE com traces, métricas e logs da sre-platform-api via Datadog APM",
+  "template_variables": [
+    {
+      "name": "env",
+      "prefix": "env",
+      "default": "production",
+      "available_values": ["development", "staging", "production"]
+    },
+    {
+      "name": "service",
+      "prefix": "service",
+      "default": "sre-platform-api"
+    }
+  ],
+  "layout_type": "ordered",
+  "widgets": [
+    {
+      "definition": {
+        "type": "group",
+        "layout_type": "ordered",
+        "title": "SLO Status",
+        "widgets": [
+          {
+            "definition": {
+              "type": "slo",
+              "title": "API Availability SLO",
+              "slo_id": "placeholder-availability-slo-id",
+              "show_error_budget": true,
+              "view_type": "detail",
+              "time_windows": ["7d", "30d"],
+              "view_mode": "overall",
+              "global_time_target": "0"
+            }
+          },
+          {
+            "definition": {
+              "type": "slo",
+              "title": "API Latency p95 SLO",
+              "slo_id": "placeholder-latency-slo-id",
+              "show_error_budget": true,
+              "view_type": "detail",
+              "time_windows": ["7d", "30d"],
+              "view_mode": "overall",
+              "global_time_target": "0"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "layout_type": "ordered",
+        "title": "Request Rate e Error Rate",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Request Rate por Status",
+              "requests": [
+                {
+                  "q": "sum:trace.fastapi.request.hits{service:sre-platform-api,$env}.as_rate() by {http.status_class}",
+                  "display_type": "line",
+                  "style": { "palette": "semantic" }
+                }
+              ],
+              "yaxis": { "include_zero": true, "min": "0" },
+              "markers": []
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Error Rate (5xx %)",
+              "requests": [
+                {
+                  "formulas": [
+                    {
+                      "formula": "(query1 / query2) * 100",
+                      "alias": "error rate %"
+                    }
+                  ],
+                  "queries": [
+                    {
+                      "name": "query1",
+                      "data_source": "metrics",
+                      "query": "sum:trace.fastapi.request.hits{service:sre-platform-api,$env,http.status_class:5xx}.as_count()"
+                    },
+                    {
+                      "name": "query2",
+                      "data_source": "metrics",
+                      "query": "sum:trace.fastapi.request.hits{service:sre-platform-api,$env}.as_count()"
+                    }
+                  ],
+                  "display_type": "line"
+                }
+              ],
+              "markers": [
+                {
+                  "value": "y = 1",
+                  "display_type": "error dashed",
+                  "label": "SLO limit"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "layout_type": "ordered",
+        "title": "Latência",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Latência p50 / p95 / p99",
+              "requests": [
+                {
+                  "q": "p50:trace.fastapi.request{service:sre-platform-api,$env}",
+                  "display_type": "line",
+                  "style": { "palette": "green" }
+                },
+                {
+                  "q": "p95:trace.fastapi.request{service:sre-platform-api,$env}",
+                  "display_type": "line",
+                  "style": { "palette": "orange" }
+                },
+                {
+                  "q": "p99:trace.fastapi.request{service:sre-platform-api,$env}",
+                  "display_type": "line",
+                  "style": { "palette": "red" }
+                }
+              ],
+              "yaxis": { "min": "0" },
+              "markers": [
+                {
+                  "value": "y = 200",
+                  "display_type": "warning dashed",
+                  "label": "SLO 200ms"
+                }
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "heatmap",
+              "title": "Heatmap de Latência por Endpoint",
+              "requests": [
+                {
+                  "q": "p95:trace.fastapi.request{service:sre-platform-api,$env} by {resource_name}",
+                  "style": { "palette": "YlOrRd" }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "layout_type": "ordered",
+        "title": "Logs e Traces de Erro",
+        "widgets": [
+          {
+            "definition": {
+              "type": "log_stream",
+              "title": "Logs de Erro Recentes",
+              "query": "service:sre-platform-api status:error $env",
+              "columns": ["@trace_id", "@http.url", "@http.status_code", "message"],
+              "indexes": [],
+              "show_date_column": true,
+              "show_message_column": true,
+              "message_display": "expanded-md",
+              "sort": { "column": "time", "order": "desc" }
+            }
+          },
+          {
+            "definition": {
+              "type": "toplist",
+              "title": "Endpoints com Mais Erros",
+              "requests": [
+                {
+                  "q": "top(sum:trace.fastapi.request.hits{service:sre-platform-api,$env,http.status_class:5xx}.as_count() by {resource_name}, 10, 'sum', 'desc')"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "layout_type": "ordered",
+        "title": "Infraestrutura",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "CPU Usage dos Pods",
+              "requests": [
+                {
+                  "q": "avg:kubernetes.cpu.usage.total{kube_deployment:sre-platform-api} by {pod_name}",
+                  "display_type": "line"
+                }
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Memory Usage dos Pods",
+              "requests": [
+                {
+                  "q": "avg:kubernetes.memory.working_set{kube_deployment:sre-platform-api} by {pod_name}",
+                  "display_type": "line"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
