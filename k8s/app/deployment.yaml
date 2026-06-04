@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sre-platform-api
+  namespace: production
+  labels:
+    app: sre-platform-api
+    version: "0.1.0"
+    team: platform-sre
+  annotations:
+    # para o Datadog APM detectar o deployment automaticamente
+    ad.datadoghq.com/api.check_names: '["openmetrics"]'
+    ad.datadoghq.com/api.init_configs: '[{}]'
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: sre-platform-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: sre-platform-api
+        version: "0.1.0"
+        team: platform-sre
+      annotations:
+        # injeção de trace id nos logs pelo Datadog Agent
+        ad.datadoghq.com/api.logs: '[{"source":"python","service":"sre-platform-api"}]'
+    spec:
+      # não roda como root
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+
+      containers:
+        - name: api
+          image: ghcr.io/leandroninja/sre-platform-api:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+              protocol: TCP
+          env:
+            # configuração do OTel — aponta pro daemonset do collector
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://$(HOST_IP):4317"
+            - name: OTEL_SERVICE_NAME
+              value: "sre-platform-api"
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "deployment.environment=production,service.team=platform-sre,k8s.namespace=production"
+            - name: ENVIRONMENT
+              value: "production"
+            - name: APP_VERSION
+              value: "0.1.0"
+            # injeta o IP do node pra apontar pro collector daemonset
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          # liveness: se responder 200, o pod está vivo
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            failureThreshold: 3
+            timeoutSeconds: 5
+          # readiness: só envia tráfego quando a app estiver pronta
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 3
+          # startup probe — dá mais tempo no cold start
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            failureThreshold: 30
+            periodSeconds: 5
+
+      terminationGracePeriodSeconds: 30
