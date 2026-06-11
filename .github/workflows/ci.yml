@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  IMAGE_REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/sre-platform-api
+
+jobs:
+
+  # -------------------------------------------------------------------
+  # lint e formatação do código Python
+  # -------------------------------------------------------------------
+  lint:
+    name: Lint
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instala ruff
+        run: pip install ruff==0.4.0
+
+      - name: Roda ruff
+        run: ruff check app/api/ --output-format=github
+
+  # -------------------------------------------------------------------
+  # testes da API
+  # -------------------------------------------------------------------
+  test:
+    name: Testes
+    runs-on: ubuntu-22.04
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instala dependências
+        run: |
+          pip install -r app/api/requirements.txt
+          pip install pytest pytest-asyncio httpx
+
+      - name: Roda testes
+        run: |
+          cd app
+          python -m pytest api/tests/ -v --tb=short --junitxml=test-results.xml
+        env:
+          OTEL_SDK_DISABLED: "true"
+          ENVIRONMENT: "test"
+
+      - name: Upload resultados
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: app/test-results.xml
+
+  # -------------------------------------------------------------------
+  # build e push da imagem Docker
+  # -------------------------------------------------------------------
+  build:
+    name: Build Docker
+    runs-on: ubuntu-22.04
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login no GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.IMAGE_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extrai metadata da imagem
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build e push
+        uses: docker/build-push-action@v5
+        with:
+          context: ./app
+          file: ./app/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            APP_VERSION=${{ github.sha }}
+
+  # -------------------------------------------------------------------
+  # scan de vulnerabilidades na imagem com Trivy
+  # -------------------------------------------------------------------
+  security-scan:
+    name: Security Scan (Trivy)
+    runs-on: ubuntu-22.04
+    needs: build
+    # roda só em push pro main — PR já tem o build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Roda Trivy na imagem
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}"
+          format: "sarif"
+          output: "trivy-results.sarif"
+          severity: "CRITICAL,HIGH"
+          exit-code: "0"  # não falha o CI por agora, só reporta
+
+      - name: Upload resultados Trivy pro GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: "trivy-results.sarif"
+
+  # -------------------------------------------------------------------
+  # valida os manifests do Kubernetes com kubeval
+  # -------------------------------------------------------------------
+  validate-k8s:
+    name: Valida Manifests K8s
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instala kubeval
+        run: |
+          wget https://github.com/instrumenta/kubeval/releases/latest/download/kubeval-linux-amd64.tar.gz
+          tar xf kubeval-linux-amd64.tar.gz
+          sudo cp kubeval /usr/local/bin
+
+      - name: Valida manifests
+        run: |
+          find k8s/ -name "*.yaml" ! -name "*secret-template*" | xargs kubeval --ignore-missing-schemas
