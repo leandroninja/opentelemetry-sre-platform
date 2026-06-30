@@ -6,7 +6,6 @@ Traces, métricas e logs enviados pro OTel Collector via OTLP/gRPC.
 import os
 import time
 import uuid
-import logging
 import structlog
 
 from fastapi import FastAPI, HTTPException, Request
@@ -22,7 +21,7 @@ from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExport
 from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from opentelemetry.instrumentation.requests import RequestsInstrumentor  # auto-instrumeta chamadas http saintes
+from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from opentelemetry.semconv.resource import ResourceAttributes
 
 OTEL_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4317")
@@ -69,6 +68,7 @@ log = structlog.get_logger()
 
 app = FastAPI(title="SRE Platform API", version="1.0.0")
 FastAPIInstrumentor.instrument_app(app)
+RequestsInstrumentor().instrument()
 
 # dados em memória (só pra demo — não usar em prod)
 fake_products = [
