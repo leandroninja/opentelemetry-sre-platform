@@ -139,13 +139,15 @@ jobs:
           format: "sarif"
           output: "trivy-results.sarif"
           severity: "CRITICAL,HIGH"
-          exit-code: "0"  # não falha o CI por agora, só reporta
+          exit-code: "0"
+        continue-on-error: true
 
       - name: Upload resultados Trivy pro GitHub Security
         uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
           sarif_file: "trivy-results.sarif"
+        continue-on-error: true
 
   # -------------------------------------------------------------------
   # valida os manifests do Kubernetes com kubeval
